@@ -9,7 +9,6 @@ import { zValidator } from "@hono/zod-validator";
 import type { Hono } from "hono";
 import { auditStatement } from "./audit";
 import type { AppContext, AppEnv } from "./api-context";
-import { encryptApiTokenValue, resolveReadableApiTokenValue } from "./api-token-encryption";
 import { randomToken } from "./auth-crypto";
 import { createId, isoNow, parseJsonArray } from "./entity-utils";
 import { apiError, badRequest, notFound } from "./http-errors";
@@ -29,9 +28,7 @@ const API_TOKEN_PREFIX = "eev";
 export type ApiTokenRow = {
   id: string;
   name: string;
-  token_hash?: string;
   token_value: string | null;
-  token_value_encrypted?: string | null;
   scopes_json: string;
   notebook_access_json: string | null;
   notebook_access_level: string | null;
@@ -46,10 +43,10 @@ type ApiTokenRouteDependencies = {
   sha256: (value: string) => Promise<string>;
 };
 
-export const mapApiToken = (row: ApiTokenRow, resolvedToken?: string | null): ApiToken => ({
+export const mapApiToken = (row: ApiTokenRow): ApiToken => ({
   id: row.id,
   name: row.name,
-  token: resolvedToken !== undefined ? resolvedToken : row.token_value,
+  token: row.token_value,
   scopes: parseJsonArray(row.scopes_json),
   notebookAccess: parseNotebookAccessJson(row.notebook_access_json),
   notebookAccessLevel: parseNotebookAccessLevel(row.notebook_access_level),
@@ -64,7 +61,7 @@ const getApiTokenRow = (
   id: string,
   workspaceId: string,
 ) => database.prepare(
-  `SELECT id, name, token_hash, token_value, token_value_encrypted, scopes_json, notebook_access_json, notebook_access_level, last_used_at, expires_at, is_revoked, created_at, workspace_id
+  `SELECT id, name, token_value, scopes_json, notebook_access_json, notebook_access_level, last_used_at, expires_at, is_revoked, created_at, workspace_id
    FROM api_tokens
    WHERE id = ? AND workspace_id = ?`,
 ).bind(id, workspaceId).first<ApiTokenRow>();
@@ -107,25 +104,15 @@ export const registerApiTokenRoutes = (
     if (userOnly) return userOnly;
 
     const rows = await context.env.storage.db.prepare(
-      `SELECT id, name, token_hash, token_value, token_value_encrypted, scopes_json, notebook_access_json, notebook_access_level, last_used_at, expires_at, is_revoked, created_at, workspace_id
+      `SELECT id, name, token_value, scopes_json, notebook_access_json, notebook_access_level, last_used_at, expires_at, is_revoked, created_at, workspace_id
        FROM api_tokens
        WHERE workspace_id = ?
        ORDER BY is_revoked ASC, created_at DESC
        LIMIT 200`,
     ).bind(getWorkspaceId(context)).all<ApiTokenRow>();
 
-    const apiTokens = await Promise.all(
-      rows.results.map(async (row) => {
-        const resolvedToken = await resolveReadableApiTokenValue(row, context.env, {
-          db: context.env.storage.db,
-          sha256: dependencies.sha256,
-        });
-        return mapApiToken(row, resolvedToken);
-      }),
-    );
-
     return context.json({
-      apiTokens,
+      apiTokens: rows.results.map(mapApiToken),
       availableScopes: ALL_TOKEN_SCOPES,
     });
   });
@@ -156,22 +143,19 @@ export const registerApiTokenRoutes = (
 
       const id = createId("tok");
       const token = `${API_TOKEN_PREFIX}_${randomToken(API_TOKEN_BYTES)}`;
-      const tokenHash = await dependencies.sha256(token);
-      const encryptedToken = await encryptApiTokenValue(token, id, context.env);
       const now = isoNow();
       const actor = getAuditActor(context);
       const workspaceId = getWorkspaceId(context);
       await context.env.storage.db.batch([
         context.env.storage.db.prepare(
-          `INSERT INTO api_tokens (id, workspace_id, name, token_hash, token_value, token_value_encrypted, scopes_json, notebook_access_json, notebook_access_level, expires_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO api_tokens (id, workspace_id, name, token_hash, token_value, scopes_json, notebook_access_json, notebook_access_level, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
           id,
           workspaceId,
           input.name,
-          tokenHash,
-          null,
-          encryptedToken,
+          await dependencies.sha256(token),
+          token,
           JSON.stringify(scopes),
           notebookAccessJson,
           input.notebookAccessLevel ?? null,
@@ -191,10 +175,7 @@ export const registerApiTokenRoutes = (
 
       const row = await getApiTokenRow(context.env.storage.db, id, workspaceId);
       if (!row) return notFound(context, "API token not found");
-      return context.json(
-        { token, apiToken: mapApiToken(row, encryptedToken ? token : null) } satisfies CreatedApiToken,
-        201,
-      );
+      return context.json({ token, apiToken: mapApiToken(row) } satisfies CreatedApiToken, 201);
     },
   );
 
@@ -311,11 +292,7 @@ export const registerApiTokenRoutes = (
 
       const row = await getApiTokenRow(context.env.storage.db, id, workspaceId);
       if (!row) return notFound(context, "API token not found");
-      const resolvedToken = await resolveReadableApiTokenValue(row, context.env, {
-        db: context.env.storage.db,
-        sha256: dependencies.sha256,
-      });
-      return context.json({ apiToken: mapApiToken(row, resolvedToken) });
+      return context.json({ apiToken: mapApiToken(row) });
     },
   );
 

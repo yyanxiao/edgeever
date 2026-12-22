@@ -18,7 +18,6 @@ import type { AppContext, AuditActor, Bindings } from "./api-context";
 import { AppError } from "./app-error";
 import { createId, isoNow } from "./entity-utils";
 import { sha256Bytes } from "./hash-utils";
-import { assertInstanceUploadAllowed } from "./instance-policy";
 import { resolveObjectStorage } from "./object-storage";
 import { getWorkspaceId } from "./request-auth";
 import {
@@ -405,7 +404,6 @@ export const createImageResource = async (
   input: ResourceCreateInput & { source: "upload" | "mcp" },
 ): Promise<Resource> => {
   validateImageUpload(input.mimeType, input.bytes.byteLength);
-  await assertInstanceUploadAllowed(context.env, input.bytes.byteLength, MAX_IMAGE_UPLOAD_BYTES);
   const processed = prepareImageForStorage(input);
   const extension = inferImageExtension(processed.filename, processed.mimeType);
   return storeResource(context, {
@@ -427,7 +425,6 @@ export const createAttachmentResource = async (
   input: ResourceCreateInput,
 ): Promise<Resource> => {
   validateAttachmentUpload(input.bytes.byteLength);
-  await assertInstanceUploadAllowed(context.env, input.bytes.byteLength, MAX_ATTACHMENT_UPLOAD_BYTES);
   return storeResource(context, {
     ...input,
     kind: "attachment",
@@ -459,12 +456,6 @@ export const replaceResourceContent = async (
 
   if (current.kind === "image") validateImageUpload(input.mimeType, input.bytes.byteLength);
   else validateAttachmentUpload(input.bytes.byteLength);
-  await assertInstanceUploadAllowed(
-    context.env,
-    input.bytes.byteLength,
-    current.kind === "image" ? MAX_IMAGE_UPLOAD_BYTES : MAX_ATTACHMENT_UPLOAD_BYTES,
-    Math.max(0, input.bytes.byteLength - current.byte_size),
-  );
 
   const filename = (input.preserveFilename ? current.filename : normalizeFilename(input.filename)) || current.filename || input.resourceId;
   const mimeType = input.mimeType || "application/octet-stream";

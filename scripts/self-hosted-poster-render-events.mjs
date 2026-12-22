@@ -1,9 +1,7 @@
 import { POSTER_RENDER_AVAILABLE, POSTER_RENDER_EVENTS_PROTOCOL } from "@edgeever/shared/poster-render-events";
 import { requestPosterRender } from "../apps/api/src/poster-render-service.ts";
 
-export function createSelfHostedPosterRenderEvents(db, options = {}) {
-  const channelPrefix = options.channelPrefix ? `${options.channelPrefix}:` : "";
-  const topicFor = (workspace) => `${channelPrefix}${workspace}`;
+export function createSelfHostedPosterRenderEvents(db) {
   const sockets = new Set();
   let stopping = false;
   return {
@@ -17,7 +15,7 @@ export function createSelfHostedPosterRenderEvents(db, options = {}) {
           return;
         }
         sockets.add(socket);
-        socket.subscribe(socket.data.topic ?? topicFor(socket.data.workspace));
+        socket.subscribe(socket.data.workspace);
       },
       close(socket) {
         sockets.delete(socket);
@@ -29,7 +27,7 @@ export function createSelfHostedPosterRenderEvents(db, options = {}) {
 
     upgrade(server, request, workspace) {
       return !stopping && server.upgrade(request, {
-        data: { workspace, topic: topicFor(workspace) },
+        data: { workspace },
         headers: { "Sec-WebSocket-Protocol": POSTER_RENDER_EVENTS_PROTOCOL },
       });
     },
@@ -37,29 +35,21 @@ export function createSelfHostedPosterRenderEvents(db, options = {}) {
     enqueue(server, input) {
       // A server restart drops sockets, so reconnecting subscribers recover
       // any committed jobs that the previous process could not announce.
-      const topic = topicFor(input.workspace);
       return requestPosterRender(db, input, () => {
         try {
-          server.publish(topic, POSTER_RENDER_AVAILABLE);
+          server.publish(input.workspace, POSTER_RENDER_AVAILABLE);
         } catch (error) {
           console.error("Poster render notification failed", error);
           for (const socket of sockets) {
-            if ((socket.data.topic ?? topicFor(socket.data.workspace)) === topic) {
-              socket.close(1011, "Reconnect to check the render queue");
-            }
+            if (socket.data.workspace === input.workspace) socket.close(1011, "Reconnect to check the render queue");
           }
         }
       });
     },
 
-    activeSocketCount() {
-      return sockets.size;
-    },
-
     close() {
       stopping = true;
       for (const socket of sockets) socket.close(1001, "Server shutting down");
-      sockets.clear();
     },
   };
 }

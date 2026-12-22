@@ -20,29 +20,6 @@ export type S3CompatibleStorageConfig = {
   accessKeyId?: string;
   secretAccessKey?: string;
   forcePathStyle?: boolean;
-  keyPrefix?: string;
-};
-
-const normalizeObjectKeySegmentPath = (raw: string, allowEmpty: boolean): string => {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    if (allowEmpty) return "";
-    throw new Error("S3 object key must not be empty.");
-  }
-  if (trimmed.includes("\\") || trimmed.includes("\0")) {
-    throw new Error("S3 object key contains invalid characters.");
-  }
-  const segments = trimmed.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
-  if (!segments.length) {
-    if (allowEmpty) return "";
-    throw new Error("S3 object key must not be empty.");
-  }
-  for (const segment of segments) {
-    if (segment === "." || segment === "..") {
-      throw new Error("S3 object key must not contain path traversal segments.");
-    }
-  }
-  return segments.join("/");
 };
 
 type S3Body = {
@@ -117,49 +94,38 @@ const createS3BlobStore = (
       : undefined,
   }),
 ): BlobStoreAdapter => {
-  const normalizedPrefix = config.keyPrefix
-    ? normalizeObjectKeySegmentPath(config.keyPrefix, true)
-    : "";
-  const resolveObjectKey = (objectKey: string): string => {
-    const safeKey = normalizeObjectKeySegmentPath(objectKey, false);
-    return normalizedPrefix ? `${normalizedPrefix}/${safeKey}` : safeKey;
-  };
-
-  const resumeMultipartUpload = (objectKey: string, uploadId: string): BlobMultipartUploadAdapter => {
-    const prefixedKey = resolveObjectKey(objectKey);
-    return {
-      uploadId,
-      async uploadPart(partNumber, value) {
-        const body = await toUploadBody(value);
-        const result = await client.send(new UploadPartCommand({
-          Bucket: config.bucket,
-          Key: prefixedKey,
-          UploadId: uploadId,
-          PartNumber: partNumber,
-          Body: body as never,
-        }));
-        if (!result.ETag) throw new Error("Multipart upload part did not return an ETag.");
-        return { partNumber, etag: result.ETag };
-      },
-      async complete(parts) {
-        await client.send(new CompleteMultipartUploadCommand({
-          Bucket: config.bucket,
-          Key: prefixedKey,
-          UploadId: uploadId,
-          MultipartUpload: {
-            Parts: parts.map((part) => ({ PartNumber: part.partNumber, ETag: part.etag })),
-          },
-        }));
-      },
-      async abort() {
-        await client.send(new AbortMultipartUploadCommand({
-          Bucket: config.bucket,
-          Key: prefixedKey,
-          UploadId: uploadId,
-        }));
-      },
-    };
-  };
+  const resumeMultipartUpload = (objectKey: string, uploadId: string): BlobMultipartUploadAdapter => ({
+    uploadId,
+    async uploadPart(partNumber, value) {
+      const body = await toUploadBody(value);
+      const result = await client.send(new UploadPartCommand({
+        Bucket: config.bucket,
+        Key: objectKey,
+        UploadId: uploadId,
+        PartNumber: partNumber,
+        Body: body as never,
+      }));
+      if (!result.ETag) throw new Error("Multipart upload part did not return an ETag.");
+      return { partNumber, etag: result.ETag };
+    },
+    async complete(parts) {
+      await client.send(new CompleteMultipartUploadCommand({
+        Bucket: config.bucket,
+        Key: objectKey,
+        UploadId: uploadId,
+        MultipartUpload: {
+          Parts: parts.map((part) => ({ PartNumber: part.partNumber, ETag: part.etag })),
+        },
+      }));
+    },
+    async abort() {
+      await client.send(new AbortMultipartUploadCommand({
+        Bucket: config.bucket,
+        Key: objectKey,
+        UploadId: uploadId,
+      }));
+    },
+  });
 
   return {
     async get(objectKey, options): Promise<BlobObjectAdapter | null> {
@@ -167,7 +133,7 @@ const createS3BlobStore = (
         const range = options?.range;
         const result = await client.send(new GetObjectCommand({
           Bucket: config.bucket,
-          Key: resolveObjectKey(objectKey),
+          Key: objectKey,
           Range: range ? `bytes=${range.offset}-${range.offset + range.length - 1}` : undefined,
         }));
         if (!result.Body) {
@@ -199,7 +165,7 @@ const createS3BlobStore = (
       const body = await toUploadBody(value);
       await client.send(new PutObjectCommand({
         Bucket: config.bucket,
-        Key: resolveObjectKey(objectKey),
+        Key: objectKey,
         Body: body as never,
         ContentType: httpMetadata.contentType,
         CacheControl: httpMetadata.cacheControl,
@@ -212,7 +178,7 @@ const createS3BlobStore = (
       const httpMetadata = metadata?.httpMetadata ?? {};
       const result = await client.send(new CreateMultipartUploadCommand({
         Bucket: config.bucket,
-        Key: resolveObjectKey(objectKey),
+        Key: objectKey,
         ContentType: httpMetadata.contentType,
         CacheControl: httpMetadata.cacheControl,
         ContentDisposition: httpMetadata.contentDisposition,
@@ -224,7 +190,7 @@ const createS3BlobStore = (
     resumeMultipartUpload,
 
     async delete(objectKeys) {
-      const keys = (Array.isArray(objectKeys) ? objectKeys : [objectKeys]).map(resolveObjectKey);
+      const keys = Array.isArray(objectKeys) ? objectKeys : [objectKeys];
       for (let index = 0; index < keys.length; index += 1000) {
         await client.send(new DeleteObjectsCommand({
           Bucket: config.bucket,

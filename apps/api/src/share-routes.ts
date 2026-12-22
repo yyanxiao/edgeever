@@ -7,7 +7,6 @@ import { audit } from "./audit";
 import { hashPassword, randomToken, verifyPassword } from "./auth-crypto";
 import { parseByteRange, rangeNotSatisfiable } from "./byte-range";
 import { isDemoModeEnabled } from "./demo-mode";
-import { isPublicSharingEnabled } from "./instance-policy";
 import { createId, isoNow, parseJsonArray } from "./entity-utils";
 import { apiError, notFound } from "./http-errors";
 import { isMemoShareExpired, recordMemoShareView } from "./memo-share-access";
@@ -181,9 +180,6 @@ export const registerPublicShareRoutes = (
 
   app.use("/api/public/shares/*", async (c, next) => {
     if (checkDemoMode(c.env)) return notFound(c, "Shared note not found");
-    if (!isPublicSharingEnabled(c.env)) {
-      return apiError(c, "public_sharing_disabled", "Public sharing is disabled on this instance.", 403);
-    }
     await next();
   });
 
@@ -439,9 +435,6 @@ export const registerMemoShareRoutes = (
     if (checkDemoMode(c.env)) {
       return apiError(c, "demo_mode_restricted", "Public sharing is disabled in demo mode.", 403);
     }
-    if (!isPublicSharingEnabled(c.env)) {
-      return apiError(c, "public_sharing_disabled", "Public sharing is disabled on this instance.", 403);
-    }
 
     c.header("Cache-Control", "private, no-store");
     const memoId = c.req.param("id");
@@ -479,9 +472,6 @@ export const registerMemoShareRoutes = (
     if (denied) return denied;
     if (checkDemoMode(c.env)) {
       return apiError(c, "demo_mode_restricted", "Public sharing is disabled in demo mode.", 403);
-    }
-    if (!isPublicSharingEnabled(c.env)) {
-      return apiError(c, "public_sharing_disabled", "Public sharing is disabled on this instance.", 403);
     }
 
     c.header("Cache-Control", "private, no-store");
